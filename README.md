@@ -470,6 +470,21 @@ The default port the Pushgateway is listening to is 9091. The path looks like:
 
 The query API allows accessing pushed metrics and build and runtime information.
 
+### Cross-origin browser access
+
+The query API no longer sends CORS headers by default. If a browser application
+on another origin needs to read `/api/v1/metrics` or `/api/v1/status`, allow
+its origin explicitly. For example:
+
+```sh
+--web.cors.origin='https://dashboard\.example\.org:8443'
+```
+
+The regular expression must match the entire origin, including the scheme and
+any non-default port. Escape literal dots and omit the trailing slash. The
+built-in web UI, Prometheus scrapes and non-browser API clients do not need
+this flag.
+
 ### URL
 
     /api/<API_VERSION>/<HANDLER>

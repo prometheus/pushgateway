@@ -61,6 +61,7 @@ func main() {
 		metricsPath         = app.Flag("web.telemetry-path", "Path under which to expose metrics.").Default("/metrics").String()
 		externalURL         = app.Flag("web.external-url", "The URL under which the Pushgateway is externally reachable.").Default("").URL()
 		routePrefix         = app.Flag("web.route-prefix", "Prefix for the internal routes of web endpoints. Defaults to the path of --web.external-url.").Default("").String()
+		corsOrigin          = app.Flag("web.cors.origin", "Fully anchored regex matching browser origins allowed to read the query API. If empty, no CORS headers are sent.").String()
 		enableLifeCycle     = app.Flag("web.enable-lifecycle", "Enable shutdown via HTTP request.").Default("false").Bool()
 		enableAdminAPI      = app.Flag("web.enable-admin-api", "Enable API endpoints for admin control actions.").Default("false").Bool()
 		persistenceFile     = app.Flag("persistence.file", "File to persist metrics. If empty, metrics are only kept in memory.").Default("").String()
@@ -73,6 +74,8 @@ func main() {
 	app.Version(version.Print("pushgateway"))
 	app.HelpFlag.Short('h')
 	kingpin.MustParse(app.Parse(os.Args[1:]))
+	corsHandler, err := api_v1.NewCORSHandler(*corsOrigin)
+	app.FatalIfError(err, "invalid --web.cors.origin")
 	logger := promslog.New(&promlogConfig)
 
 	*routePrefix = computeRoutePrefix(*routePrefix, *externalURL)
@@ -177,6 +180,7 @@ func main() {
 	}
 
 	apiv1 := api_v1.New(logger, ms, flags, buildInfo)
+	apiv1.CORSHandler = corsHandler
 
 	apiPath := "/api"
 	if *routePrefix != "/" {
@@ -194,7 +198,7 @@ func main() {
 	server := &http.Server{Handler: mux}
 
 	go shutdownServerOnQuit(server, quitCh, logger)
-	err := web.ListenAndServe(server, webConfig, logger)
+	err = web.ListenAndServe(server, webConfig, logger)
 
 	// In the case of a graceful shutdown, do not log the error.
 	if err == http.ErrServerClosed {
