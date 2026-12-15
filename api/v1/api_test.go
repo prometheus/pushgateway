@@ -18,11 +18,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/promslog"
+	"github.com/prometheus/common/route"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/prometheus/pushgateway/storage"
@@ -197,6 +199,88 @@ func convertMap(m map[string]string) map[string]any {
 		result[k] = v
 	}
 	return result
+}
+
+func TestQueryAPICORS(t *testing.T) {
+	const (
+		origin  = "https://dashboard.example.org"
+		pattern = `https://dashboard\.example\.org|https://charts\.example\.org:8443`
+	)
+	dms := storage.NewDiskMetricStore("", time.Minute, nil, logger)
+	t.Cleanup(func() {
+		if err := dms.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, pattern, path, origin, preflight string
+		allowed                                bool
+	}{
+		{"disabled", "", "/metrics", origin, "", false},
+		{"disabled preflight", "", "/status", origin, "GET", false},
+		{"no origin", ".*", "/metrics", "", "", false},
+		{"allowed", pattern, "/metrics", origin, "", true},
+		{"allowed with port", pattern, "/status", "https://charts.example.org:8443", "", true},
+		{"partial match", pattern, "/metrics", origin + ".example.net", "", false},
+		{"allowed preflight", pattern, "/status", origin, "GET", true},
+		{"other origin", pattern, "/metrics", "https://other.example.org", "GET", false},
+		{"unsupported method", pattern, "/metrics", origin, "DELETE", false},
+		{"outside query API", pattern, "/admin/wipe", origin, "GET", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := New(logger, dms, testFlags, testBuildInfo)
+			var err error
+			api.CORSHandler, err = NewCORSHandler(tc.pattern)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := route.New()
+			api.Register(r)
+
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.preflight != "" {
+				req.Method = http.MethodOptions
+				req.Header.Set("Access-Control-Request-Method", tc.preflight)
+				req.Header.Set("Access-Control-Request-Headers", "authorization")
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if req.Method == http.MethodGet {
+				if w.Code != http.StatusOK || !json.Valid(w.Body.Bytes()) {
+					t.Fatalf("Unexpected query response: %d %s", w.Code, w.Body)
+				}
+				if got := w.Header().Get("Cache-Control"); got != "no-cache, no-store, must-revalidate" {
+					t.Errorf("Unexpected query API cache policy: %q", got)
+				}
+			}
+			if !tc.allowed {
+				for name := range w.Header() {
+					if strings.HasPrefix(name, "Access-Control-") {
+						t.Errorf("Unexpected CORS header %s", name)
+					}
+				}
+				return
+			}
+			if got := w.Header().Get("Access-Control-Allow-Origin"); got != tc.origin {
+				t.Errorf("Allowed origin = %q, want %q", got, tc.origin)
+			}
+			if tc.preflight != "" && (w.Code/100 != 2 ||
+				w.Header().Get("Access-Control-Allow-Methods") != http.MethodGet ||
+				w.Header().Get("Access-Control-Allow-Headers") != "authorization") {
+				t.Errorf("Unexpected preflight response: %d %v", w.Code, w.Header())
+			}
+		})
+	}
+}
+
+func TestInvalidCORSOrigin(t *testing.T) {
+	if _, err := NewCORSHandler("["); err == nil {
+		t.Error("Expected invalid CORS origin regex to be rejected")
+	}
 }
 
 func TestStatusAPI(t *testing.T) {

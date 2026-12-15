@@ -19,11 +19,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/promslog"
 	"github.com/prometheus/common/route"
+	"github.com/rs/cors"
 
 	"github.com/prometheus/pushgateway/handler"
 	"github.com/prometheus/pushgateway/histogram"
@@ -59,19 +61,22 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("%s: %s", e.typ, e.err)
 }
 
-var corsHeaders = map[string]string{
-	"Access-Control-Allow-Headers":  "Accept, Authorization, Content-Type, Origin",
-	"Access-Control-Allow-Methods":  "GET, POST, DELETE, OPTIONS",
-	"Access-Control-Allow-Origin":   "*",
-	"Access-Control-Expose-Headers": "Date",
-	"Cache-Control":                 "no-cache, no-store, must-revalidate",
-}
-
-// Enables cross-site script calls.
-func setCORS(w http.ResponseWriter) {
-	for h, v := range corsHeaders {
-		w.Header().Set(h, v)
+// NewCORSHandler allows query API reads from origins matching the fully
+// anchored regular expression. An empty expression disables CORS.
+func NewCORSHandler(origin string) (func(http.Handler) http.Handler, error) {
+	if origin == "" {
+		return nil, nil
 	}
+	re, err := regexp.Compile("^(?:" + origin + ")$")
+	if err != nil {
+		return nil, err
+	}
+	return cors.New(cors.Options{
+		AllowOriginFunc: re.MatchString,
+		AllowedMethods:  []string{http.MethodGet},
+		AllowedHeaders:  []string{"Accept", "Authorization", "Content-Type", "Origin"},
+		ExposedHeaders:  []string{"Date"},
+	}).Handler, nil
 }
 
 // API provides registration of handlers for API routes.
@@ -81,6 +86,9 @@ type API struct {
 	Flags       map[string]string
 	StartTime   time.Time
 	BuildInfo   map[string]string
+
+	// CORSHandler is optional and must be set before Register.
+	CORSHandler func(http.Handler) http.Handler
 }
 
 // New returns a new API. The log.Logger can be nil, in which case no logging is performed.
@@ -107,17 +115,21 @@ func New(
 // in the given router.
 func (api *API) Register(r *route.Router) {
 	wrap := func(handlerName string, f http.HandlerFunc) http.HandlerFunc {
+		if api.CORSHandler != nil {
+			f = api.CORSHandler(f).ServeHTTP
+		}
 		return handler.InstrumentWithCounter(
 			handlerName,
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				setCORS(w)
+				w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 				f(w, r)
 			}),
 		)
 	}
 
-	r.Options("/*path", wrap("api/v1/options", func(_ http.ResponseWriter, _ *http.Request) {}))
-
+	options := wrap("api/v1/options", func(http.ResponseWriter, *http.Request) {})
+	r.Options("/status", options)
+	r.Options("/metrics", options)
 	r.Get("/status", wrap("api/v1/status", api.status))
 	r.Get("/metrics", wrap("api/v1/metrics", api.metrics))
 }
