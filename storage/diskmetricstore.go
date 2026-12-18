@@ -31,7 +31,6 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/common/promslog"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -568,7 +567,7 @@ metric:
 		}
 		if !hasInstanceLabel {
 			m.Label = append(m.Label, &dto.LabelPair{
-				Name:  proto.String(string(model.InstanceLabel)),
+				Name:  new(string(model.InstanceLabel)),
 				Value: new(""),
 			})
 		}
