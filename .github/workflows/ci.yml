@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [master, 'release-*']
+    branches: [main, master, 'release-*']
     tags: ['v*']
 
 permissions:
@@ -22,57 +22,27 @@ jobs:
         with:
           persist-credentials: false
       - uses: prometheus/promci-setup@55bd31fe92710532260eb57c554f2697363285c5 # v0.2.2
-      - run: make
+      - run: make GO_ONLY=1 SKIP_GOLANGCI_LINT=1
+      - run: git diff --exit-code
 
   build:
     name: Build Prometheus for common architectures
     runs-on: ubuntu-latest
-    if: |
-      !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-      &&
-      !(github.event_name == 'pull_request' && startsWith(github.event.pull_request.base.ref, 'release-'))
-      &&
-      !(github.event_name == 'push' && github.event.ref == 'refs/heads/main')
-      &&
-      !(github.event_name == 'push' && github.event.ref == 'refs/heads/master')
     strategy:
       matrix:
-        thread: [ 0, 1, 2 ]
+        thread: [ 0, 1, 2, 3 ]
     steps:
       - uses: prometheus/promci/build@872d318d090d73df349cb6ed90aadd072ca478f7 # v0.10.0
         with:
-          promu_opts: "-p linux/amd64 -p windows/amd64 -p linux/arm64 -p darwin/amd64 -p darwin/arm64 -p linux/386"
-          parallelism: 3
-          thread: ${{ matrix.thread }}
-
-  build_all:
-    name: Build Prometheus for all architectures
-    runs-on: ubuntu-latest
-    if: |
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-      ||
-      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.base.ref, 'release-'))
-      ||
-      (github.event_name == 'push' && github.event.ref == 'refs/heads/main')
-      ||
-      (github.event_name == 'push' && github.event.ref == 'refs/heads/master')
-    strategy:
-      matrix:
-        thread: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ]
-
-    steps:
-      - uses: prometheus/promci/build@872d318d090d73df349cb6ed90aadd072ca478f7 # v0.10.0
-        with:
-          parallelism: 12
+          parallelism: 4
           thread: ${{ matrix.thread }}
 
   publish_master:
-    # https://github.com/prometheus/promci/blob/52c7012f5f0070d7281b8db4a119e21341d43c91/actions/publish_main/action.yml
     name: Publish master branch artifacts
     runs-on: ubuntu-latest
     permissions:
       packages: write
-    needs: [test_go, build_all]
+    needs: [test_go, build]
     if: |
       (github.event_name == 'push' && github.event.ref == 'refs/heads/main')
       ||
@@ -80,10 +50,8 @@ jobs:
     steps:
       - uses: prometheus/promci/publish_main@872d318d090d73df349cb6ed90aadd072ca478f7 # v0.10.0
         with:
-          docker_hub_login: ${{ secrets.docker_hub_login }}
           docker_hub_password: ${{ secrets.docker_hub_password }}
           ghcr_io_password: ${{ github.token }}
-          quay_io_login: ${{ secrets.quay_io_login }}
           quay_io_password: ${{ secrets.quay_io_password }}
 
   publish_release:
@@ -92,15 +60,13 @@ jobs:
     permissions:
       contents: write
       packages: write
-    needs: [test_go, build_all]
+    needs: [test_go, build]
     if: |
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     steps:
       - uses: prometheus/promci/publish_release@872d318d090d73df349cb6ed90aadd072ca478f7 # v0.10.0
         with:
-          docker_hub_login: ${{ secrets.docker_hub_login }}
           docker_hub_password: ${{ secrets.docker_hub_password }}
           ghcr_io_password: ${{ github.token }}
-          quay_io_login: ${{ secrets.quay_io_login }}
           quay_io_password: ${{ secrets.quay_io_password }}
           github_token: ${{ github.token }}
