@@ -193,7 +193,7 @@ func splitLabels(labels string) (map[string]string, error) {
 		trimmedName := strings.TrimSuffix(name, Base64Suffix)
 		unescapedName := model.UnescapeName(trimmedName, EscapingScheme)
 		if !ValidationScheme.IsValidLabelName(unescapedName) ||
-			strings.HasPrefix(trimmedName, model.ReservedLabelPrefix) {
+			strings.HasPrefix(unescapedName, model.ReservedLabelPrefix) {
 			return nil, fmt.Errorf("improper label name %q", trimmedName)
 		}
 		if name == trimmedName {
