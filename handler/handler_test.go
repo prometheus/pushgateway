@@ -16,6 +16,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -114,9 +115,9 @@ func TestPush(t *testing.T) {
 	mms := MockMetricStore{}
 	mmsWithErr := MockMetricStore{err: errors.New("testerror")}
 	// false, true, false → no replace, check consistency, no base64 encoding.
-	handler := Push(&mms, false, true, false, logger)
-	handlerWithErr := Push(&mmsWithErr, false, true, false, logger)
-	handlerBase64 := Push(&mms, false, true, true, logger)
+	handler := Push(&mms, false, true, false, 0, logger)
+	handlerWithErr := Push(&mmsWithErr, false, true, false, 0, logger)
+	handlerBase64 := Push(&mms, false, true, true, 0, logger)
 	req, err := http.NewRequest("POST", "http://example.org/", &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
@@ -440,8 +441,8 @@ func TestPushUTF8(t *testing.T) {
 	ValidationScheme = model.UTF8Validation
 	EscapingScheme = model.ValueEncodingEscaping
 	mms := MockMetricStore{}
-	handler := Push(&mms, false, true, false, logger)
-	handlerBase64 := Push(&mms, false, true, true, logger)
+	handler := Push(&mms, false, true, false, 0, logger)
+	handlerBase64 := Push(&mms, false, true, true, 0, logger)
 
 	// With job name, instance name, UTF-8 escaped label name in params, UTF-8 metric name and text content.
 	mms.lastWriteRequest = storage.WriteRequest{}
@@ -623,6 +624,64 @@ func TestPushUTF8(t *testing.T) {
 
 	ValidationScheme = model.LegacyValidation
 	EscapingScheme = model.NoEscaping
+}
+
+func TestPushMaxRequestBodySize(t *testing.T) {
+	const limit = 1024
+	mms := MockMetricStore{}
+	handler := Push(&mms, false, true, false, limit, logger)
+
+	// A delimited protobuf message that declares a huge length prefix but
+	// carries almost no body. Before the size cap, protodelim allocated a
+	// buffer of the declared size before reading any body bytes, so a tiny
+	// request like this forced a correspondingly huge allocation. It must
+	// now be rejected up front, without allocating.
+	hugePrefix := binary.AppendUvarint(nil, 10<<30) // declares ~10 GiB
+	req, err := http.NewRequest("POST", "http://example.org/", bytes.NewReader(hugePrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/vnd.google.protobuf; encoding=delimited; proto=io.prometheus.client.MetricFamily")
+	w := httptest.NewRecorder()
+	handler(w, req.WithContext(ctxWithParams(map[string]string{"job": "testjob"}, req)))
+	if expected, got := http.StatusRequestEntityTooLarge, w.Code; expected != got {
+		t.Errorf("oversized protobuf size prefix: wanted status code %v, got %v.", expected, got)
+	}
+	if !mms.lastWriteRequest.Timestamp.IsZero() {
+		t.Errorf("oversized push was unexpectedly stored: %#v", mms.lastWriteRequest)
+	}
+
+	// A text body larger than the limit is rejected by the request-body
+	// reader rather than buffered in full.
+	mms.lastWriteRequest = storage.WriteRequest{}
+	bigBody := bytes.Repeat([]byte("a_metric 1\n"), limit)
+	req, err = http.NewRequest("POST", "http://example.org/", bytes.NewReader(bigBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	handler(w, req.WithContext(ctxWithParams(map[string]string{"job": "testjob"}, req)))
+	if expected, got := http.StatusRequestEntityTooLarge, w.Code; expected != got {
+		t.Errorf("oversized text body: wanted status code %v, got %v.", expected, got)
+	}
+	if !mms.lastWriteRequest.Timestamp.IsZero() {
+		t.Errorf("oversized push was unexpectedly stored: %#v", mms.lastWriteRequest)
+	}
+
+	// A valid push comfortably within the limit is still accepted.
+	mms.lastWriteRequest = storage.WriteRequest{}
+	req, err = http.NewRequest("POST", "http://example.org/", bytes.NewBufferString("a_metric 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	handler(w, req.WithContext(ctxWithParams(map[string]string{"job": "testjob"}, req)))
+	if expected, got := http.StatusOK, w.Code; expected != got {
+		t.Errorf("valid small push: wanted status code %v, got %v.", expected, got)
+	}
+	if mms.lastWriteRequest.Timestamp.IsZero() {
+		t.Error("valid small push within the limit was not stored")
+	}
 }
 
 func TestDelete(t *testing.T) {
