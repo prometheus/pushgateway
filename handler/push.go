@@ -16,6 +16,7 @@ package handler
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -59,9 +60,13 @@ var (
 func Push(
 	ms storage.MetricStore,
 	replace, check, jobBase64Encoded bool,
+	maxRequestBodySize int64,
 	logger *slog.Logger,
 ) func(http.ResponseWriter, *http.Request) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if maxRequestBodySize > 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
+		}
 		job := route.Param(r.Context(), "job")
 		if jobBase64Encoded {
 			var err error
@@ -91,8 +96,18 @@ func Push(
 			ctParams["encoding"] == "delimited" &&
 			ctParams["proto"] == "io.prometheus.client.MetricFamily" {
 			metricFamilies = map[string]*dto.MetricFamily{}
+			// Bound the per-message size. protodelim reads a varint
+			// length prefix and allocates a buffer of that declared
+			// size before reading any body bytes, so without a cap a
+			// tiny request can force a huge allocation. A single
+			// message can never exceed the whole request body, so the
+			// request-body limit is also the right per-message cap. A
+			// non-positive limit means "no limit" (MaxSize == -1).
 			unmarshaler := protodelim.UnmarshalOptions{
 				MaxSize: -1,
+			}
+			if maxRequestBodySize > 0 {
+				unmarshaler.MaxSize = maxRequestBodySize
 			}
 			in := bufio.NewReader(r.Body)
 			for {
@@ -113,6 +128,15 @@ func Push(
 			metricFamilies, err = parser.TextToMetricFamilies(r.Body)
 		}
 		if err != nil {
+			var (
+				maxBytesErr *http.MaxBytesError
+				sizeErr     *protodelim.SizeTooLargeError
+			)
+			if errors.As(err, &maxBytesErr) || errors.As(err, &sizeErr) {
+				http.Error(w, "pushed metrics payload too large", http.StatusRequestEntityTooLarge)
+				logger.Debug("rejected oversized push", "source", r.RemoteAddr, "err", err.Error())
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			logger.Debug("failed to parse text", "source", r.RemoteAddr, "err", err.Error())
 			return
