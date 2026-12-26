@@ -1056,6 +1056,47 @@ func TestNoPersistence(t *testing.T) {
 	}
 }
 
+func TestDoneClosedWhileDraining(t *testing.T) {
+	grouping := map[string]string{
+		"job":      "job1",
+		"instance": "instance1",
+	}
+	// The loop picks randomly between pending write requests and the
+	// drain signal, so repeat to make it very likely that the write
+	// request is handled by the draining code path at least once.
+	for range 20 {
+		dms := NewDiskMetricStore("", 100*time.Millisecond, nil, logger)
+		// Block the loop in processWriteRequest so that the next write
+		// request is still queued when draining starts.
+		dms.lock.Lock()
+		dms.SubmitWriteRequest(WriteRequest{
+			Labels:         grouping,
+			Timestamp:      time.Now(),
+			MetricFamilies: testutil.MetricFamiliesMap(mf3),
+		})
+		errCh := make(chan error, 1)
+		dms.SubmitWriteRequest(WriteRequest{
+			Labels:         grouping,
+			Timestamp:      time.Now(),
+			MetricFamilies: testutil.MetricFamiliesMap(mf3),
+			Done:           errCh,
+		})
+		close(dms.drain)
+		dms.lock.Unlock()
+		if err := <-dms.done; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err, ok := <-errCh:
+			if ok {
+				t.Fatal("Unexpected error:", err)
+			}
+		default:
+			t.Fatal("Done channel not closed after shutdown.")
+		}
+	}
+}
+
 func TestRejectTimestamps(t *testing.T) {
 	dms := NewDiskMetricStore("", 100*time.Millisecond, nil, logger)
 

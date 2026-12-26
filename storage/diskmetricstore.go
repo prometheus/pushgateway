@@ -256,6 +256,9 @@ func (dms *DiskMetricStore) loop(persistenceInterval time.Duration) {
 					} else {
 						dms.setPushFailedTimestamp(wr)
 					}
+					if wr.Done != nil {
+						close(wr.Done)
+					}
 				default:
 					dms.done <- dms.persist()
 					return
