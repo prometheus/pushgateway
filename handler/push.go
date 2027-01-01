@@ -16,6 +16,7 @@ package handler
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -87,9 +88,10 @@ func Push(
 
 		var metricFamilies map[string]*dto.MetricFamily
 		ctMediatype, ctParams, ctErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if ctErr == nil && ctMediatype == "application/vnd.google.protobuf" &&
+		switch {
+		case ctErr == nil && ctMediatype == "application/vnd.google.protobuf" &&
 			ctParams["encoding"] == "delimited" &&
-			ctParams["proto"] == "io.prometheus.client.MetricFamily" {
+			ctParams["proto"] == "io.prometheus.client.MetricFamily":
 			metricFamilies = map[string]*dto.MetricFamily{}
 			unmarshaler := protodelim.UnmarshalOptions{
 				MaxSize: -1,
@@ -105,7 +107,9 @@ func Push(
 				}
 				metricFamilies[mf.GetName()] = mf
 			}
-		} else {
+		case ctErr == nil && ctMediatype == expfmt.OpenMetricsType:
+			metricFamilies, err = decodeOpenMetrics(r.Body, ctParams["version"])
+		default:
 			// We could do further content-type checks here, but the
 			// fallback for now will anyway be the text format
 			// version 0.0.4, so just go for it and see if it works.
@@ -166,6 +170,37 @@ func Push(
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		instrumentedHandler.ServeHTTP(w, r)
+	}
+}
+
+// decodeOpenMetrics parses a push body in the OpenMetrics text format. The
+// version parameter of the content type picks the parser, 1.0.0 when it's
+// missing, and names are validated with the same scheme as pushes in the
+// other formats. OpenMetrics is always UTF-8, and expfmt only takes a format
+// as OpenMetrics when it says so, so the format is built here rather than
+// passed on from the request.
+func decodeOpenMetrics(body io.Reader, version string) (map[string]*dto.MetricFamily, error) {
+	if version == "" {
+		version = expfmt.OpenMetricsVersion_1_0_0
+	}
+	format := expfmt.Format(expfmt.OpenMetricsType + "; version=" + version + "; charset=utf-8")
+	if ValidationScheme == model.UTF8Validation {
+		format = format.WithEscapingScheme(model.NoEscaping)
+	} else {
+		format = format.WithEscapingScheme(model.UnderscoreEscaping)
+	}
+
+	decoder := expfmt.NewDecoder(body, format)
+	metricFamilies := map[string]*dto.MetricFamily{}
+	for {
+		mf := &dto.MetricFamily{}
+		if err := decoder.Decode(mf); err != nil {
+			if errors.Is(err, io.EOF) {
+				return metricFamilies, nil
+			}
+			return nil, err
+		}
+		metricFamilies[mf.GetName()] = mf
 	}
 }
 
