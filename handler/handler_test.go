@@ -883,6 +883,14 @@ func TestSplitLabelsUTF8(t *testing.T) {
 				"label.name2": "label/value2",
 			},
 		},
+		"UTF-8 escaped reserved label name": {
+			input:       "/label_name1/label_value1/" + model.EscapeName("__label.name2", model.ValueEncodingEscaping) + "/label_value2",
+			expectError: true,
+		},
+		"UTF-8 escaped reserved label with dot": {
+			input:       "/" + model.EscapeName("__meta.foo", model.ValueEncodingEscaping) + "/label_value1",
+			expectError: true,
+		},
 	}
 
 	ValidationScheme = model.UTF8Validation
@@ -896,6 +904,9 @@ func TestSplitLabelsUTF8(t *testing.T) {
 					return // All good.
 				}
 				t.Fatalf("Got unexpected error: %s.", err)
+			}
+			if scenario.expectError {
+				t.Fatalf("Expected error for %q, got %v.", scenario.input, parsed)
 			}
 			for k, v := range scenario.expectedOutput {
 				got, ok := parsed[k]
@@ -915,6 +926,32 @@ func TestSplitLabelsUTF8(t *testing.T) {
 
 	ValidationScheme = model.LegacyValidation
 	EscapingScheme = model.NoEscaping
+}
+
+func TestSplitLabelsDotsEscaping(t *testing.T) {
+	ValidationScheme = model.UTF8Validation
+	EscapingScheme = model.DotsEscaping
+	defer func() {
+		ValidationScheme = model.LegacyValidation
+		EscapingScheme = model.NoEscaping
+	}()
+
+	// Under DotsEscaping, "_foo" escapes to "__foo", which starts with "__"
+	// only in its escaped form and must be accepted after unescaping.
+	validEscaped := model.EscapeName("_foo", model.DotsEscaping)
+	parsed, err := splitLabels("/" + validEscaped + "/bar")
+	if err != nil {
+		t.Fatalf("Expected valid non-reserved label %q (escaped %q) to succeed, got error: %v", "_foo", validEscaped, err)
+	}
+	if got := parsed["_foo"]; got != "bar" {
+		t.Errorf("Expected _foo=bar, got %q", got)
+	}
+
+	// Reserved label "__foo" must still be rejected after unescaping.
+	reservedEscaped := model.EscapeName("__foo", model.DotsEscaping)
+	if parsed, err := splitLabels("/" + reservedEscaped + "/bar"); err == nil {
+		t.Fatalf("Expected reserved label %q (escaped %q) to be rejected, got %v", "__foo", reservedEscaped, parsed)
+	}
 }
 
 func TestWipeMetricStore(t *testing.T) {
